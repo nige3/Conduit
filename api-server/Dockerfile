@@ -1,5 +1,14 @@
-FROM python:3.12-slim
+# Build stage
+FROM rust:1.70-slim as builder
 WORKDIR /app
-COPY app.py /app/app.py
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release
+
+# Runtime stage
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=builder /app/target/release/conduit-api-server /app/conduit-api-server
 EXPOSE 8080
-CMD ["python", "app.py"]
+CMD ["./conduit-api-server"]

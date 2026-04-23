@@ -5,7 +5,8 @@ Conduit is an open-source zero-trust access platform designed as an MVP alternat
 This repository contains:
 - `ARCHITECTURE.md`: complete design and implementation roadmap for the MVP.
 - `docker-compose.yml`: runtime manifest for a minimal Conduit stack.
-- `api-server/` and `connector/`: placeholder service containers to bootstrap the repo.
+- `api-server/`: Rust implementation of the control plane API server.
+- `connector/`: placeholder service container for the relay.
 - `init-db.sql` and `init-test-data.sql`: sample PostgreSQL schema and seed data.
 - `prometheus.yml` and Grafana provisioning to support optional observability.
 
@@ -27,13 +28,15 @@ It is designed to be production-ready for the minimum viable zero-trust use case
 
 ## Quick Start
 
-1. Build and start the stack:
+### Using Docker Compose (Recommended)
+
+1. Build and start the full stack:
 
 ```bash
 docker compose up --build
 ```
 
-2. Verify the API server placeholder:
+2. Verify the API server:
 
 ```bash
 curl http://localhost:8080/health
@@ -45,9 +48,57 @@ curl http://localhost:8080/health
 curl http://localhost:9091/metrics
 ```
 
-## Repository Layout
+### Development Setup
 
-- `ARCHITECTURE.md` — comprehensive platform design, threat model, API specification, and roadmap.
+If you want to develop or run the API server locally:
+
+1. Install Rust 1.70+ and PostgreSQL.
+
+2. Set up the database:
+
+```bash
+createdb conduit
+psql conduit < init-db.sql
+psql conduit < init-test-data.sql
+```
+
+3. Configure environment variables (see `docker-compose.yml` for examples).
+
+4. Build and run the API server:
+
+```bash
+cd api-server
+cargo build --release
+DATABASE_URL="postgresql://user:pass@localhost/conduit" ./target/release/conduit-api-server
+```
+
+5. Test the API:
+
+```bash
+curl http://localhost:8080/health
+```
+
+## API Endpoints
+
+The API server exposes the following endpoints (see `ARCHITECTURE.md` for details):
+
+- `GET /health` — Health check
+- `GET /metrics` — Prometheus metrics
+- `POST /api/v1/auth/oidc/callback` — OIDC authentication
+- `POST /api/v1/devices/enroll` — Device enrollment
+- `POST /api/v1/policies` — Policy creation
+- `POST /api/v1/connectors/register` — Connector registration
+- `POST /api/v1/decisions/evaluate` — Policy evaluation
+
+## Roadmap
+
+- [x] Rust API server MVP
+- [ ] Device agent (Linux/osquery)
+- [ ] Connector relay (WireGuard)
+- [ ] Admin UI (React)
+- [ ] Multi-tenancy and advanced features
+
+See `ARCHITECTURE.md` for the full roadmap.
 - `docker-compose.yml` — minimal deployment manifest for the MVP stack.
 - `api-server/` — placeholder API service and Dockerfile.
 - `connector/` — placeholder relay connector service and Dockerfile.
