@@ -1,0 +1,249 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database for audit logs and state
+  postgres:
+    image: postgres:16-alpine
+    container_name: conduit-postgres
+    environment:
+      POSTGRES_DB: conduit
+      POSTGRES_USER: conduit_user
+      POSTGRES_PASSWORD: secure_password_change_me
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./init-test-data.sql:/docker-entrypoint-initdb.d/02-test-data.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U conduit_user -d conduit"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - conduit-net
+    restart: unless-stopped
+
+  # Conduit API Server (Control Plane)
+  api-server:
+    build:
+      context: ./api-server
+      dockerfile: Dockerfile
+    container_name: conduit-api-server
+    environment:
+      # Database Configuration
+      DATABASE_URL: "postgresql://conduit_user:secure_password_change_me@postgres:5432/conduit"
+      DATABASE_MAX_CONNECTIONS: "20"
+      DATABASE_MIN_CONNECTIONS: "5"
+      
+      # Server Configuration
+      BIND_ADDRESS: "0.0.0.0"
+      BIND_PORT: "8080"
+      RUST_LOG: "info,conduit=debug"
+      REQUEST_TIMEOUT_MS: "30000"
+      MAX_REQUEST_BODY_SIZE: "1048576"  # 1 MB
+      
+      # OIDC Configuration (Google OAuth example)
+      OIDC_GOOGLE_CLIENT_ID: "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com"
+      OIDC_GOOGLE_CLIENT_SECRET: "YOUR_GOOGLE_CLIENT_SECRET"
+      OIDC_GOOGLE_REDIRECT_URI: "http://localhost:8080/api/v1/auth/oidc/callback"
+      
+      # Okta OIDC (Optional)
+      OIDC_OKTA_DOMAIN: "https://dev-XXXXXXX.okta.com"
+      OIDC_OKTA_CLIENT_ID: "YOUR_OKTA_CLIENT_ID"
+      OIDC_OKTA_CLIENT_SECRET: "YOUR_OKTA_CLIENT_SECRET"
+      OIDC_OKTA_REDIRECT_URI: "http://localhost:8080/api/v1/auth/oidc/callback"
+      
+      # WireGuard Configuration
+      WIREGUARD_PRIVATE_KEY: "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg"  # Base64 encoded (placeholder)
+      WIREGUARD_LISTEN_PORT: "51820"
+      WIREGUARD_DNS: "10.0.0.1"
+      WIREGUARD_ENDPOINT: "api.conduit.example.com:51820"
+      WIREGUARD_IP_RANGE: "10.0.0.0/24"
+      
+      # Policy Engine Configuration
+      POLICY_ENGINE: "custom_dsl"  # Options: "custom_dsl", "rego" (phase 2)
+      POLICY_CACHE_TTL_MINUTES: "5"
+      POLICY_EVALUATION_TIMEOUT_MS: "10000"
+      
+      # Session Configuration
+      SESSION_TOKEN_TTL_HOURS: "1"
+      SESSION_TOKEN_LENGTH: "32"
+      SESSION_REVOCATION_CHECK_INTERVAL_MINUTES: "5"
+      
+      # Rate Limiting
+      RATE_LIMIT_AUTH_ATTEMPTS: "5"
+      RATE_LIMIT_AUTH_WINDOW_MINUTES: "5"
+      RATE_LIMIT_POLICY_CHECKS: "100"
+      RATE_LIMIT_POLICY_WINDOW_MINUTES: "1"
+      
+      # Audit Logging
+      AUDIT_LOG_ROTATION_DAYS: "1"
+      AUDIT_LOG_RETENTION_DAYS: "90"
+      AUDIT_LOG_HASH_CHAIN_ENABLED: "true"
+      AUDIT_LOG_DATA_REDACTION: "true"
+      AUDIT_LOG_ENCRYPTION: "AES-256-GCM-SIV"
+      
+      # Observability
+      METRICS_ENABLED: "true"
+      METRICS_PORT: "9090"
+      STRUCTURED_LOGGING: "true"
+      
+      # Security
+      TLS_ENABLED: "false"  # Set to true with valid certs for production
+      TLS_CERT_PATH: "/etc/conduit/tls/cert.pem"
+      TLS_KEY_PATH: "/etc/conduit/tls/key.pem"
+      API_KEY_HASH_ALGORITHM: "bcrypt"
+      TOKEN_SIGNING_ALGORITHM: "HS256"
+      
+      # Development Settings
+      ALLOW_INSECURE_OIDC: "false"
+      SKIP_DEVICE_POSTURE_CHECK: "false"
+    ports:
+      - "8080:8080"      # HTTP API
+      - "51820:51820/udp" # WireGuard
+      - "9090:9090"      # Metrics (Prometheus)
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./api-server/config:/etc/conduit/config:ro
+      - ./logs/api-server:/var/log/conduit:rw
+    networks:
+      - conduit-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Conduit Connector (Relay for Private Network Access)
+  connector:
+    build:
+      context: ./connector
+      dockerfile: Dockerfile
+    container_name: conduit-connector
+    environment:
+      # Connector Identity
+      CONNECTOR_ID: "prod-network-connector"
+      CONNECTOR_NAME: "Production Network Relay"
+      PRIVATE_NETWORK_NAME: "prod-network"
+      
+      # API Server Connection
+      API_SERVER_URL: "http://api-server:8080"
+      API_KEY: "connector_api_key_change_me_in_production"
+      API_TLS_VERIFY: "false"  # Set to true for production
+      HEARTBEAT_INTERVAL_SECONDS: "30"
+      
+      # WireGuard Configuration
+      WIREGUARD_LISTEN_PORT: "51820"
+      WIREGUARD_INTERFACE: "wg0"
+      WIREGUARD_IP_RANGE: "10.0.1.0/24"  # Must differ from API server's client range
+      WIREGUARD_PRIVATE_KEY: "GENERATED_BY_CONNECTOR"
+      
+      # Resource Mapping (L3/L4 resources on private network)
+      # Format: RESOURCE_N_NAME, RESOURCE_N_IP, RESOURCE_N_PORT, RESOURCE_N_PROTOCOL
+      RESOURCE_1_NAME: "prod_database"
+      RESOURCE_1_IP: "192.168.1.50"
+      RESOURCE_1_PORT: "5432"
+      RESOURCE_1_PROTOCOL: "tcp"
+      
+      RESOURCE_2_NAME: "internal_api"
+      RESOURCE_2_IP: "192.168.1.60"
+      RESOURCE_2_PORT: "443"
+      RESOURCE_2_PROTOCOL: "tcp"
+      
+      RESOURCE_3_NAME: "cache_server"
+      RESOURCE_3_IP: "192.168.1.70"
+      RESOURCE_3_PORT: "6379"
+      RESOURCE_3_PROTOCOL: "tcp"
+      
+      # Connection Management
+      MAX_CONCURRENT_CONNECTIONS: "10000"
+      IDLE_TIMEOUT_SECONDS: "600"
+      CONNECTION_RETRY_ATTEMPTS: "5"
+      CONNECTION_RETRY_BACKOFF_MS: "1000"
+      
+      # Traffic Routing
+      TRAFFIC_MTU: "1420"  # WireGuard overhead ~80 bytes
+      ENABLE_FLOW_LOGGING: "true"
+      
+      # Observability
+      RUST_LOG: "info,conduit_connector=debug"
+      METRICS_ENABLED: "true"
+      METRICS_PORT: "9091"
+      
+      # Security
+      TLS_VERIFY: "false"  # Production: true with CA bundle
+      ALLOWED_SOURCE_RANGES: "10.0.0.0/24"  # VPN client range from API server
+      
+      # Resilience
+      CIRCUIT_BREAKER_ENABLED: "true"
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: "5"
+      CIRCUIT_BREAKER_TIMEOUT_SECONDS: "60"
+    ports:
+      - "51821:51820/udp"  # WireGuard (note: different port than API server)
+      - "9091:9091"        # Metrics
+    depends_on:
+      api-server:
+        condition: service_healthy
+    volumes:
+      - ./connector/config:/etc/conduit/connector:ro
+      - ./logs/connector:/var/log/conduit:rw
+    networks:
+      - conduit-net
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN  # Required for WireGuard interface management
+      - NET_RAW    # Required for packet manipulation
+
+  # Optional: Prometheus for Metrics Collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: conduit-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    ports:
+      - "9000:9090"
+    networks:
+      - conduit-net
+    restart: unless-stopped
+
+  # Optional: Grafana for Visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: conduit-grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: "admin_password_change_me"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+    networks:
+      - conduit-net
+    restart: unless-stopped
+
+networks:
+  conduit-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  postgres_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local

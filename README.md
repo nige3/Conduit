@@ -1,1 +1,75 @@
 # Conduit
+
+Conduit is an open-source zero-trust access platform designed as an MVP alternative to commercial solutions like Twingate.
+
+This repository contains:
+- `ARCHITECTURE.md`: complete design and implementation roadmap for the MVP.
+- `docker-compose.yml`: runtime manifest for a minimal Conduit stack.
+- `api-server/` and `connector/`: placeholder service containers to bootstrap the repo.
+- `init-db.sql` and `init-test-data.sql`: sample PostgreSQL schema and seed data.
+- `prometheus.yml` and Grafana provisioning to support optional observability.
+
+## Goal
+
+The Conduit MVP focuses on a single-tenant zero-trust deployment with:
+- unlimited users
+- unlimited Linux devices
+- up to 999 active policies in MVP (expandable later)
+- any number of private resources
+
+It is designed to be production-ready for the minimum viable zero-trust use case with:
+- OIDC identity verification
+- WireGuard relay-only connectivity
+- osquery posture-based device health
+- deny-by-default policy enforcement
+- append-only audit logging with hash chaining
+- AES-256-GCM-SIV strong at-rest encryption for audit and secret material
+
+## Quick Start
+
+1. Build and start the stack:
+
+```bash
+docker compose up --build
+```
+
+2. Verify the API server placeholder:
+
+```bash
+curl http://localhost:8080/health
+```
+
+3. Verify the connector placeholder metrics:
+
+```bash
+curl http://localhost:9091/metrics
+```
+
+## Repository Layout
+
+- `ARCHITECTURE.md` — comprehensive platform design, threat model, API specification, and roadmap.
+- `docker-compose.yml` — minimal deployment manifest for the MVP stack.
+- `api-server/` — placeholder API service and Dockerfile.
+- `connector/` — placeholder relay connector service and Dockerfile.
+- `init-db.sql` — minimal PostgreSQL schema for tenants, users, devices, policies, connectors, and audit logs.
+- `init-test-data.sql` — sample tenant and user data for local evaluation.
+- `prometheus.yml` — optional metrics scrape configuration.
+- `grafana/` — Grafana provisioning for Prometheus datasource.
+- `.gitignore` — recommended ignores for runtime artifacts.
+- `SECURITY.md` — security reporting and responsible disclosure guidance.
+
+## What’s included in this repo
+
+This repository is intended to be the design and operations foundation for Conduit, with a runnable local skeleton and architecture documentation. It is not yet a complete Rust/OpenAPI implementation, but it is structured to support the planned MVP.
+
+## Recommended next steps
+
+- Implement the Rust/Axum API server in `api-server/`.
+- Build the Conduit Linux agent and on-device enrollment flow.
+- Implement connector relay logic to route private network resources through WireGuard.
+- Expand `init-db.sql` and `init-test-data.sql` with tenant isolation, role, and policy data.
+- Add `README.md` and docs for developer onboarding and contribution guidelines.
+
+## License
+
+This project is released under the terms of the MIT License. See `LICENSE` for details.

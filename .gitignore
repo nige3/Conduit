@@ -1,0 +1,22 @@
+# Ignore runtime and local files
+logs/
+*.log
+*.tmp
+*.pid
+*.env
+*.db
+postgres_data/
+prometheus_data/
+grafana_data/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.swp
+.DS_Store
+.vscode/
+node_modules/
+build/
+.target/
+.coverage
+.env
