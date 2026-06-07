@@ -1,4 +1,4 @@
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::{State, Path}, http::StatusCode, Json};
 use crate::AppState;
 use crate::models::*;
 use crate::error::AppError;
@@ -130,6 +130,39 @@ pub async fn connectors_register(
     Ok(Json(ConnectorRegisterResponse {
         registration_status: "success".to_string(),
     }))
+}
+
+pub async fn connectors_peers(
+    State(_state): State<AppState>,
+    Path(connector_id): Path<String>,
+) -> Result<Json<Vec<crate::models::Peer>>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+
+    // For now, return peers configured via environment variable for this connector
+    // Environment variable format: CONN_{ID}_PEERS as JSON array
+    let env_name = format!("CONN_{}_PEERS", connector_id.replace('-', "_").to_uppercase());
+    if let Ok(val) = std::env::var(&env_name) {
+        match serde_json::from_str::<Vec<crate::models::Peer>>(&val) {
+            Ok(peers) => return Ok(Json(peers)),
+            Err(_) => return Err(AppError::Internal),
+        }
+    }
+
+    // Default: empty list
+    Ok(Json(vec![]))
+}
+
+pub async fn updates_latest(State(_state): State<AppState>) -> Result<Json<crate::models::UpdateMetadata>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+
+    // Read update metadata from environment for simplicity
+    let url = std::env::var("UPDATE_ARTIFACT_URL").map_err(|_| AppError::NotFound("No update configured".to_string()))?;
+    let hmac = std::env::var("UPDATE_HMAC").unwrap_or_else(|_| "".to_string());
+    let sig_url = std::env::var("UPDATE_SIG_URL").ok();
+
+    Ok(Json(crate::models::UpdateMetadata { url, hmac, sig_url }))
 }
 
 pub async fn decisions_evaluate(

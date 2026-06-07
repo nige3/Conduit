@@ -1,0 +1,12 @@
+[Unit]
+Description=Conduit Device Agent
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /opt/conduit/agent.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

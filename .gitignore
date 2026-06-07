@@ -1,3 +1,9 @@
+# Ignore local environment overrides and runtime logs
+.env
+/logs/
+/prometheus_data/
+/grafana_data/
+/postgres_data/
 # Ignore runtime and local files
 logs/
 *.log

@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: conduit
+          POSTGRES_USER: conduit_user
+          POSTGRES_PASSWORD: secure_password_change_me
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U conduit_user -d conduit"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            api-server/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install sqlx-cli
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Cargo install sqlx-cli
+        run: |
+          cargo install sqlx-cli --no-default-features --features postgres,rustls --locked || true
+
+      - name: Wait for Postgres
+        run: |
+          for i in `seq 1 30`; do
+            pg_isready -h localhost -p 5432 -U conduit_user && break || sleep 1
+          done
+
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://conduit_user:secure_password_change_me@localhost:5432/conduit
+        run: |
+          cd api-server
+          sqlx migrate run
+
+      - name: Cargo test (api-server)
+        working-directory: api-server
+        run: cargo test --locked --verbose
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Build connector image
+        run: docker build -t connector:ci ./connector
+
+      - name: Build api-server image
+        run: docker build -t api-server:ci ./api-server
+
+      - name: Tag images
+        run: |
+          IMAGE_API=ghcr.io/${{ github.repository_owner }}/conduit-api:${{ github.sha }}
+          IMAGE_CONNECTOR=ghcr.io/${{ github.repository_owner }}/conduit-connector:${{ github.sha }}
+          echo "IMAGE_API=$IMAGE_API" >> $GITHUB_ENV
+          echo "IMAGE_CONNECTOR=$IMAGE_CONNECTOR" >> $GITHUB_ENV
+          docker tag api-server:ci $IMAGE_API
+          docker tag connector:ci $IMAGE_CONNECTOR
+
+      - name: Scan images with Trivy (fail on HIGH/CRITICAL)
+        run: |
+          sudo apt-get update && sudo apt-get install -y wget
+          wget -qO- https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          trivy image --severity HIGH,CRITICAL --exit-code 1 $IMAGE_API
+          trivy image --severity HIGH,CRITICAL --exit-code 1 $IMAGE_CONNECTOR
+
+      - name: Push images to GHCR (main branch only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CR_PAT: ${{ secrets.GHCR_PAT || github.token }}
+        run: |
+          echo "$CR_PAT" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker push $IMAGE_API
+          docker push $IMAGE_CONNECTOR
+
+      - name: Build device-agent package
+        run: |
+          chmod +x ./packaging/build_device_package.sh
+          ./packaging/build_device_package.sh
+
+      - name: Upload device package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-agent-package
+          path: dist/*.tar.gz
+
+      - name: Sign images with cosign (if key provided)
+        if: secrets.COSIGN_PRIVATE_KEY != ''
+        env:
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          echo "$COSIGN_PRIVATE_KEY" | base64 -d > cosign.key
+          cosign sign --key cosign.key $IMAGE_API
+          cosign sign --key cosign.key $IMAGE_CONNECTOR

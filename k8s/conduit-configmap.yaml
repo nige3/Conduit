@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: conduit-config
+  namespace: conduit
+data:
+  # Non-sensitive defaults that can be overridden by Secrets or environment
+  DATABASE_MAX_CONNECTIONS: "20"
+  DATABASE_MIN_CONNECTIONS: "5"
+  REQUEST_TIMEOUT_MS: "30000"
+  MAX_REQUEST_BODY_SIZE: "1048576"
+  METRICS_ENABLED: "true"
+  METRICS_PORT: "9090"

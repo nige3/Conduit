@@ -152,3 +152,17 @@ pub struct DecisionEvaluateResponse {
     pub decision: String,
     pub reason: String,
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct Peer {
+    pub public_key: String,
+    pub allowed_ips: Option<String>,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct UpdateMetadata {
+    pub url: String,
+    pub hmac: String,
+    pub sig_url: Option<String>,
+}

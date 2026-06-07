@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - conduit-configmap.yaml
+  - conduit-secret.yaml
+  - api-server-deployment.yaml
+  - connector-deployment.yaml
+  - ingress.yaml
+
+images:
+  - name: ghcr.io/REPLACE_OWNER/conduit-api:latest
+    newName: ghcr.io/REPLACE_OWNER/conduit-api
+    newTag: latest
+  - name: ghcr.io/REPLACE_OWNER/conduit-connector:latest
+    newName: ghcr.io/REPLACE_OWNER/conduit-connector
+    newTag: latest

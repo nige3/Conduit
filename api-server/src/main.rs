@@ -17,12 +17,19 @@ mod policy;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize tracing
+    // Initialize tracing (supports structured JSON logging when enabled)
+    let rust_log = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into());
+    let structured = std::env::var("STRUCTURED_LOGGING").unwrap_or_else(|_| "false".into());
+    let fmt_layer = tracing_subscriber::fmt::layer();
+    let fmt_layer = if structured.to_lowercase() == "true" {
+        fmt_layer.json()
+    } else {
+        fmt_layer
+    };
+
     tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
-        ))
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::EnvFilter::new(rust_log))
+        .with(fmt_layer)
         .init();
 
     // Load configuration
@@ -39,6 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/devices/enroll", post(handlers::devices_enroll))
         .route("/api/v1/policies", post(handlers::policies_create))
         .route("/api/v1/connectors/register", post(handlers::connectors_register))
+        .route("/api/v1/connectors/:id/peers", get(handlers::connectors_peers))
+        .route("/api/v1/updates/latest", get(handlers::updates_latest))
         .route("/api/v1/decisions/evaluate", post(handlers::decisions_evaluate))
         .layer(
             ServiceBuilder::new()

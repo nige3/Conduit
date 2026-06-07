@@ -1,0 +1,43 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: conduit-postgres-backup-s3
+  namespace: conduit
+spec:
+  schedule: "0 2 * * *" # daily at 02:00
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: pg-backup-s3
+              image: postgres:16
+              env:
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: conduit-secrets
+                      key: POSTGRES_PASSWORD
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: conduit-secrets
+                      key: AWS_ACCESS_KEY_ID
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: conduit-secrets
+                      key: AWS_SECRET_ACCESS_KEY
+                - name: S3_BUCKET
+                  valueFrom:
+                    secretKeyRef:
+                      name: conduit-secrets
+                      key: S3_BUCKET
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  apt-get update && apt-get install -y python3-pip && pip3 install awscli >/dev/null
+                  TIMESTAMP=$(date +%Y%m%d%H%M)
+                  pg_dump -h postgres -U $(POSTGRES_USER) -d $(POSTGRES_DB) | gzip > /tmp/backup-${TIMESTAMP}.sql.gz
+                  aws s3 cp /tmp/backup-${TIMESTAMP}.sql.gz s3://${S3_BUCKET}/backups/backup-${TIMESTAMP}.sql.gz
+          restartPolicy: OnFailure

@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connector
+  namespace: conduit
+  labels:
+    app: connector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: connector
+  template:
+    metadata:
+      labels:
+        app: connector
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+    spec:
+      hostNetwork: true # WireGuard typically requires host networking
+      containers:
+        - name: connector
+          image: ghcr.io/REPLACE_OWNER/conduit-connector:latest
+          ports:
+            - containerPort: 9091
+              name: metrics
+            - containerPort: 51820
+              name: wireguard
+              protocol: UDP
+          envFrom:
+            - configMapRef:
+                name: conduit-config
+            - secretRef:
+                name: conduit-secrets
+          securityContext:
+            capabilities:
+              add: ["NET_ADMIN", "NET_RAW"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connector-metrics
+  namespace: conduit
+spec:
+  selector:
+    app: connector
+  ports:
+    - protocol: TCP
+      port: 9091
+      targetPort: 9091
+      name: metrics
+  type: ClusterIP
