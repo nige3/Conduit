@@ -69,7 +69,20 @@ jobs:
 
       - name: Cargo test (api-server)
         working-directory: api-server
+        env:
+          DATABASE_URL: postgresql://conduit_user:secure_password_change_me@localhost:5432/conduit
         run: cargo test --locked --verbose
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build admin UI
+        working-directory: web/admin
+        run: |
+          npm install
+          npm run build
 
       - name: Set up Python
         uses: actions/setup-python@v4

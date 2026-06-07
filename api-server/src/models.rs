@@ -109,6 +109,33 @@ pub struct ConnectorRegisterRequest {
     pub resources: Vec<Resource>,
 }
 
+#[derive(Deserialize)]
+pub struct AdminPeerRequest {
+    pub connector_id: String,
+    pub public_key: String,
+    pub allowed_ips: Option<String>,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AdminPeerDeleteRequest {
+    pub public_key: String,
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateRequest {
+    pub tenant_id: String,
+    pub version: String,
+    pub artifact_url: String,
+    pub hmac: Option<String>,
+    pub sig_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateDeactivateRequest {
+    pub version: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Resource {
     pub name: String,
@@ -165,4 +192,16 @@ pub struct UpdateMetadata {
     pub url: String,
     pub hmac: String,
     pub sig_url: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, sqlx::FromRow)]
+pub struct UpdateSummary {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub version: String,
+    pub artifact_url: String,
+    pub hmac: Option<String>,
+    pub sig_url: Option<String>,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
 }

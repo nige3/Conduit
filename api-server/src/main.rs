@@ -1,5 +1,5 @@
 use axum::{
-    routing::{get, post},
+    routing::{get, post, delete},
     Router,
 };
 use std::net::SocketAddr;
@@ -14,6 +14,8 @@ mod handlers;
 mod metrics;
 mod models;
 mod policy;
+mod auth;
+mod audit;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -39,6 +41,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_pool = db::init_db(&config.database_url).await?;
 
     // Build the application
+    let app = main_app(db_pool.clone(), config.clone()).await?;
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], config.bind_port));
+    tracing::info!("Starting server on {}", addr);
+    axum::Server::bind(&addr)
+        .serve(app.into_make_service())
+        .await?;
+
+    Ok(())
+}
+
+pub async fn main_app(db_pool: sqlx::PgPool, config: config::Config) -> Result<Router, Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(handlers::health))
         .route("/metrics", get(handlers::metrics))
@@ -48,23 +62,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/connectors/register", post(handlers::connectors_register))
         .route("/api/v1/connectors/:id/peers", get(handlers::connectors_peers))
         .route("/api/v1/updates/latest", get(handlers::updates_latest))
+        .route("/api/v1/admin/peers", post(handlers::admin_add_peer))
+        .route("/api/v1/admin/peers", delete(handlers::admin_remove_peer))
+        .route("/api/v1/admin/updates", get(handlers::admin_list_updates))
+        .route("/api/v1/admin/updates", post(handlers::admin_add_update))
+        .route("/api/v1/admin/updates/deactivate", post(handlers::admin_deactivate_update))
         .route("/api/v1/decisions/evaluate", post(handlers::decisions_evaluate))
         .layer(
             ServiceBuilder::new()
                 .layer(TraceLayer::new_for_http())
                 .layer(CorsLayer::permissive())
-                // Add rate limiting here if needed
         )
         .with_state(AppState { db_pool, config });
 
-    // Start the server
-    let addr = SocketAddr::from(([0, 0, 0, 0], config.bind_port));
-    tracing::info!("Starting server on {}", addr);
-    axum::Server::bind(&addr)
-        .serve(app.into_make_service())
-        .await?;
-
-    Ok(())
+    Ok(app)
 }
 
 #[derive(Clone)]

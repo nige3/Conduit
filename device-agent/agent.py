@@ -18,6 +18,8 @@ import hashlib
 import hmac
 import tempfile
 import subprocess
+import shutil
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
@@ -63,6 +65,44 @@ def generate_keypair() -> dict:
     private = base64.urlsafe_b64encode(os.urandom(32)).decode('ascii')
     public = base64.urlsafe_b64encode(os.urandom(32)).decode('ascii')
     return {'private_key': private, 'public_key': public}
+
+
+def tpm_available() -> bool:
+    # Rough check for TPM tools or device node
+    if shutil.which('tpm2_pcrread') or os.path.exists('/dev/tpm0'):
+        return True
+    return False
+
+
+def collect_attestation() -> dict:
+    # Best-effort attestation: prefer TPM PCRs, fallback to machine-id and uname
+    att = {}
+    try:
+        if shutil.which('tpm2_pcrread'):
+            out = subprocess.check_output(['tpm2_pcrread', 'sha256:0,1,2'], stderr=subprocess.STDOUT)
+            att['tpm_pcrs'] = out.decode('utf-8')
+        else:
+            if os.path.exists('/etc/machine-id'):
+                with open('/etc/machine-id', 'r') as f:
+                    att['machine_id'] = f.read().strip()
+            att['uname'] = os.uname().release
+    except Exception:
+        att['error'] = 'attestation collection failed'
+    return att
+
+
+def store_private_key(private_key: str) -> str:
+    """Store private key on disk with restrictive permissions.
+
+    Placeholder for TPM sealing integration.
+    """
+    key_dir = Path(os.environ.get('CONDUIT_KEY_DIR', '/etc/conduit/keys'))
+    key_dir.mkdir(parents=True, exist_ok=True)
+    key_path = key_dir / 'wireguard_private.key'
+    with open(key_path, 'w') as f:
+        f.write(private_key)
+    os.chmod(key_path, 0o600)
+    return str(key_path)
 
 
 def ensure_wireguard(interface: str, private_key: str, address: str = None):
@@ -123,7 +163,10 @@ def enroll(api_server: str, connector_id: str, device_info: dict) -> bool:
         if token:
             headers['Authorization'] = f"Bearer {token}"
 
-        resp = requests.post(url, json={'connector_id': connector_id, 'device': device_info}, timeout=10, cert=cert, verify=verify, headers=headers)
+        # Attach attestation blob (base64-encoded JSON)
+        att = collect_attestation()
+        payload = {'connector_id': connector_id, 'device': device_info, 'attestation': base64.b64encode(json.dumps(att).encode()).decode()}
+        resp = requests.post(url, json=payload, timeout=10, cert=cert, verify=verify, headers=headers)
         if resp.status_code in (200, 201):
             logger.info('Enrolled successfully')
             LAST_ENROLL_SUCCESS.set(time.time())
@@ -169,6 +212,52 @@ def sync_peers(api_server: str, connector_id: str, iface: str):
         logger.exception('Error syncing peers')
 
 
+def apply_update(artifact_path: str) -> bool:
+    """Apply an update artifact atomically with simple rollback.
+
+    Extracts archives into OTA_DIR/extracted-<ts> and symlinks `current` to it.
+    If an `install.sh` script exists and fails, roll back to previous `current`.
+    """
+    ota_dir = Path(os.environ.get('OTA_DIR', '/opt/conduit/updates'))
+    ota_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        extracted = ota_dir / f'extracted-{int(time.time())}'
+        extracted.mkdir(parents=True, exist_ok=True)
+        # Try to unpack archive, otherwise copy file
+        try:
+            shutil.unpack_archive(artifact_path, str(extracted))
+        except Exception:
+            shutil.copy2(artifact_path, extracted / os.path.basename(artifact_path))
+
+        current_link = ota_dir / 'current'
+        previous = None
+        if current_link.exists() and current_link.is_symlink():
+            previous = os.readlink(current_link)
+            current_link.unlink()
+
+        current_link.symlink_to(extracted)
+
+        install_script = extracted / 'install.sh'
+        if install_script.exists():
+            os.chmod(install_script, 0o700)
+            try:
+                subprocess.check_call([str(install_script)])
+            except Exception:
+                logger.exception('Install script failed; rolling back')
+                try:
+                    current_link.unlink()
+                except Exception:
+                    pass
+                if previous:
+                    current_link.symlink_to(previous)
+                return False
+
+        return True
+    except Exception:
+        logger.exception('Failed to apply update')
+        return False
+
+
 def main():
     api_server = os.environ.get('API_SERVER_URL', 'http://localhost:8080')
     connector_id = os.environ.get('CONNECTOR_ID', 'agent-local')
@@ -193,8 +282,10 @@ def main():
     wg_address = os.environ.get('WIREGUARD_ADDRESS')  # e.g. 10.0.1.5/32
     wg_private = os.environ.get('WIREGUARD_PRIVATE_KEY')
 
-    # OTA settings
+    # OTA settings: prefer control-plane metadata endpoint if explicit URL not provided
     update_url = os.environ.get('UPDATE_CHECK_URL')
+    if not update_url:
+        update_url = f"{api_server}/api/v1/updates/latest"
     update_hmac_secret = os.environ.get('UPDATE_HMAC_SECRET')
 
     # Configure WireGuard interface if requested
@@ -210,40 +301,70 @@ def main():
                 logger.info('Checking for updates at %s', update_url)
                 r = requests.get(update_url, timeout=15)
                 if r.status_code == 200:
-                    # Expect JSON: {"url": "https://.../artifact.tar.gz", "hmac": "hex"}
                     j = r.json()
                     artifact_url = j.get('url')
                     expected_hmac = j.get('hmac')
+                    sig_url = j.get('sig_url')
                     if artifact_url and expected_hmac:
                         art = requests.get(artifact_url, timeout=60)
                         if art.status_code == 200:
                             data = art.content
                             mac = hmac.new(update_hmac_secret.encode('utf-8'), data, hashlib.sha256).hexdigest()
                             if hmac.compare_digest(mac, expected_hmac):
-                                # Save artifact for manual/automated install
-                                path = '/opt/conduit/updates'
-                                os.makedirs(path, exist_ok=True)
-                                fname = os.path.join(path, f'artifact-{int(time.time())}.bin')
-                                with open(fname, 'wb') as f:
+                                ota_dir = Path(os.environ.get('OTA_DIR', '/opt/conduit/updates'))
+                                ota_dir.mkdir(parents=True, exist_ok=True)
+                                artifact_path = ota_dir / f'artifact-{int(time.time())}.bin'
+                                with open(artifact_path, 'wb') as f:
                                     f.write(data)
-                                logger.info('Downloaded and verified update to %s', fname)
-                                # If cosign public key is present, also verify an accompanying signature if provided
-                                sig_url = j.get('sig_url')
-                                cosign_pub = '/opt/conduit/cosign.pub'
-                                if sig_url and os.path.exists('/usr/local/bin/cosign') and os.path.exists(cosign_pub):
+
+                                verified = True
+                                cosign_pub = Path(os.environ.get('COSIGN_PUBLIC_KEY_PATH', '/opt/conduit/cosign.pub'))
+                                if sig_url and cosign_pub.exists() and shutil.which('cosign'):
                                     try:
                                         sig_resp = requests.get(sig_url, timeout=30)
                                         if sig_resp.status_code == 200:
-                                            sig_path = os.path.join(path, 'artifact.sig')
+                                            sig_path = artifact_path.with_suffix(artifact_path.suffix + '.sig')
                                             with open(sig_path, 'wb') as sf:
                                                 sf.write(sig_resp.content)
-                                            # Verify using cosign verify-blob
-                                            subprocess.check_call(['cosign', 'verify-blob', '--key', cosign_pub, '--signature', sig_path, fname])
-                                            logger.info('cosign verification passed for %s', fname)
+                                            subprocess.check_call([
+                                                'cosign', 'verify-blob',
+                                                '--key', str(cosign_pub),
+                                                '--signature', str(sig_path),
+                                                str(artifact_path)
+                                            ])
+                                            logger.info('cosign verification passed for %s', artifact_path)
                                         else:
                                             logger.warning('Failed to download signature: %s', sig_resp.status_code)
+                                            verified = False
                                     except Exception:
                                         logger.exception('cosign verification failed')
+                                        verified = False
+
+                                if verified:
+                                    # Apply update atomically using helper (handles install/rollback)
+                                    success = apply_update(str(artifact_path))
+                                    state_file = ota_dir / 'update_state.json'
+                                    previous = None
+                                    cur_link = ota_dir / 'current'
+                                    if cur_link.exists() and cur_link.is_symlink():
+                                        previous = os.readlink(cur_link)
+
+                                    state = {
+                                        'current': str(artifact_path) if success else previous,
+                                        'previous': previous,
+                                        'last_checked': int(time.time()),
+                                        'activated': bool(success),
+                                    }
+                                    with open(state_file, 'w') as f:
+                                        json.dump(state, f)
+                                    if success:
+                                        logger.info('Downloaded and activated update %s', artifact_path)
+                                    else:
+                                        logger.warning('Update activation failed; rolled back to %s', previous)
+                                else:
+                                    logger.warning('Update artifact failed verification, rolling back if needed')
+                                    if artifact_path.exists():
+                                        artifact_path.unlink()
                             else:
                                 logger.warning('Update HMAC mismatch')
                 else:

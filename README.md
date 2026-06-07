@@ -58,6 +58,22 @@ If you want to develop or run the API server locally:
 
 ```bash
 createdb conduit
+```
+
+4. Set the admin API token for protected admin UI operations:
+
+```bash
+export ADMIN_API_TOKEN=change_me_admin_token
+```
+
+## Web Admin UI
+
+A React-based admin UI is available in `web/admin` for managing connector peer configuration and update metadata.
+
+- Development: `cd web/admin && npm install && VITE_API_BASE=http://localhost:8080 npm run dev`
+- Build: `cd web/admin && npm run build`
+- Docker: `docker build -t conduit-admin:ci ./web/admin`
+
 psql conduit < init-db.sql
 psql conduit < init-test-data.sql
 ```

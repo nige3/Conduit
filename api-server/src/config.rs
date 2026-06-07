@@ -44,6 +44,7 @@ pub struct Config {
     pub tls_key_path: String,
     pub api_key_hash_algorithm: String,
     pub token_signing_algorithm: String,
+    pub admin_api_token: Option<String>,
     pub development_settings: bool,
     pub allow_insecure_oidc: bool,
     pub skip_device_posture_check: bool,
@@ -135,6 +136,7 @@ impl Config {
             tls_key_path: env::var("TLS_KEY_PATH").unwrap_or_default(),
             api_key_hash_algorithm: env::var("API_KEY_HASH_ALGORITHM").unwrap_or_else(|_| "bcrypt".to_string()),
             token_signing_algorithm: env::var("TOKEN_SIGNING_ALGORITHM").unwrap_or_else(|_| "HS256".to_string()),
+            admin_api_token: env::var("ADMIN_API_TOKEN").ok(),
             development_settings: env::var("DEVELOPMENT_SETTINGS")
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()?,

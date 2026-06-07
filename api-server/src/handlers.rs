@@ -1,4 +1,4 @@
-use axum::{extract::{State, Path}, http::StatusCode, Json};
+use axum::{extract::{State, Path}, http::{HeaderMap, StatusCode, header::AUTHORIZATION}, Json};
 use crate::AppState;
 use crate::models::*;
 use crate::error::AppError;
@@ -9,6 +9,20 @@ use crate::audit::*;
 use crate::metrics::*;
 use uuid::Uuid;
 use chrono::Utc;
+
+fn require_admin_token(config: &crate::config::Config, headers: &HeaderMap) -> Result<(), AppError> {
+    let expected = config.admin_api_token.as_ref().ok_or(AppError::Forbidden)?;
+    let auth_header = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    if auth_header == format!("Bearer {}", expected) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
 
 pub async fn health() -> Json<serde_json::Value> {
     REQUEST_COUNT.inc();
@@ -118,7 +132,7 @@ pub async fn policies_create(
 }
 
 pub async fn connectors_register(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     Json(req): Json<ConnectorRegisterRequest>,
 ) -> Result<Json<ConnectorRegisterResponse>, AppError> {
     REQUEST_COUNT.inc();
@@ -132,37 +146,132 @@ pub async fn connectors_register(
     }))
 }
 
+pub async fn admin_add_peer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminPeerRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+    require_admin_token(&state.config, &headers)?;
+
+    let connector = crate::db::get_connector_by_connector_id(&state.db_pool, &req.connector_id).await?;
+    let connector = connector.ok_or(AppError::NotFound)?;
+
+    sqlx::query!(
+        "INSERT INTO connector_peers (connector_id, public_key, allowed_ips, endpoint) VALUES ($1, $2, $3, $4)",
+        connector.id,
+        req.public_key,
+        req.allowed_ips,
+        req.endpoint,
+    )
+    .execute(&state.db_pool)
+    .await?;
+
+    Ok(Json(serde_json::json!({"status":"added"})))
+}
+
+pub async fn admin_remove_peer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminPeerDeleteRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+    require_admin_token(&state.config, &headers)?;
+
+    sqlx::query!(
+        "DELETE FROM connector_peers WHERE public_key = $1",
+        req.public_key
+    )
+    .execute(&state.db_pool)
+    .await?;
+
+    Ok(Json(serde_json::json!({"status":"removed"})))
+}
+
+pub async fn admin_list_updates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<crate::models::UpdateSummary>>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+    require_admin_token(&state.config, &headers)?;
+
+    let updates = sqlx::query_as!(
+        crate::models::UpdateSummary,
+        "SELECT id, tenant_id, version, artifact_url, hmac, sig_url, is_active, created_at FROM updates ORDER BY created_at DESC"
+    )
+    .fetch_all(&state.db_pool)
+    .await?;
+
+    Ok(Json(updates))
+}
+
+pub async fn admin_add_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUpdateRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+    require_admin_token(&state.config, &headers)?;
+
+    let tenant_id = Uuid::parse_str(&req.tenant_id).map_err(|_| AppError::BadRequest("Invalid tenant_id".into()))?;
+    sqlx::query!(
+        "INSERT INTO updates (tenant_id, version, artifact_url, hmac, sig_url, is_active) VALUES ($1, $2, $3, $4, $5, true)",
+        tenant_id,
+        req.version,
+        req.artifact_url,
+        req.hmac,
+        req.sig_url,
+    )
+    .execute(&state.db_pool)
+    .await?;
+
+    Ok(Json(serde_json::json!({"status":"created"})))
+}
+
+pub async fn admin_deactivate_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUpdateDeactivateRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    REQUEST_COUNT.inc();
+    let _timer = REQUEST_LATENCY.start_timer();
+
+    sqlx::query!(
+        "UPDATE updates SET is_active = false WHERE version = $1",
+        req.version
+    )
+    .execute(&state.db_pool)
+    .await?;
+
+    Ok(Json(serde_json::json!({"status":"deactivated"})))
+}
+
 pub async fn connectors_peers(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(connector_id): Path<String>,
 ) -> Result<Json<Vec<crate::models::Peer>>, AppError> {
     REQUEST_COUNT.inc();
     let _timer = REQUEST_LATENCY.start_timer();
-
-    // For now, return peers configured via environment variable for this connector
-    // Environment variable format: CONN_{ID}_PEERS as JSON array
-    let env_name = format!("CONN_{}_PEERS", connector_id.replace('-', "_").to_uppercase());
-    if let Ok(val) = std::env::var(&env_name) {
-        match serde_json::from_str::<Vec<crate::models::Peer>>(&val) {
-            Ok(peers) => return Ok(Json(peers)),
-            Err(_) => return Err(AppError::Internal),
-        }
+    // Query DB for connector peers
+    match crate::db::get_peers_for_connector(&state.db_pool, &connector_id).await {
+        Ok(peers) => Ok(Json(peers)),
+        Err(_) => Err(AppError::Internal),
     }
-
-    // Default: empty list
-    Ok(Json(vec![]))
 }
 
-pub async fn updates_latest(State(_state): State<AppState>) -> Result<Json<crate::models::UpdateMetadata>, AppError> {
+pub async fn updates_latest(State(state): State<AppState>) -> Result<Json<crate::models::UpdateMetadata>, AppError> {
     REQUEST_COUNT.inc();
     let _timer = REQUEST_LATENCY.start_timer();
 
-    // Read update metadata from environment for simplicity
-    let url = std::env::var("UPDATE_ARTIFACT_URL").map_err(|_| AppError::NotFound("No update configured".to_string()))?;
-    let hmac = std::env::var("UPDATE_HMAC").unwrap_or_else(|_| "".to_string());
-    let sig_url = std::env::var("UPDATE_SIG_URL").ok();
-
-    Ok(Json(crate::models::UpdateMetadata { url, hmac, sig_url }))
+    match crate::db::get_latest_update(&state.db_pool).await {
+        Ok(Some(update)) => Ok(Json(update)),
+        Ok(None) => Err(AppError::NotFound("No update configured".to_string())),
+        Err(_) => Err(AppError::Internal),
+    }
 }
 
 pub async fn decisions_evaluate(

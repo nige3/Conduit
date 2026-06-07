@@ -1,5 +1,6 @@
 use sqlx::PgPool;
 use crate::config::Config;
+use uuid::Uuid;
 
 pub async fn init_db(database_url: &str) -> Result<PgPool, sqlx::Error> {
     let pool = PgPool::connect(database_url).await?;
@@ -96,4 +97,38 @@ pub async fn create_audit_log(pool: &PgPool, log: &crate::models::AuditLog) -> R
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub async fn get_connector_by_connector_id(pool: &PgPool, connector_identifier: &str) -> Result<Option<crate::models::Connector>, sqlx::Error> {
+    sqlx::query_as!(
+        crate::models::Connector,
+        "SELECT id, network_name, resources, last_heartbeat FROM connectors WHERE connector_id = $1",
+        connector_identifier
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn get_peers_for_connector(pool: &PgPool, connector_identifier: &str) -> Result<Vec<crate::models::Peer>, sqlx::Error> {
+    if let Some(conn) = get_connector_by_connector_id(pool, connector_identifier).await? {
+        let rows = sqlx::query_as!(
+            crate::models::Peer,
+            "SELECT public_key AS public_key, allowed_ips AS allowed_ips, endpoint AS endpoint FROM connector_peers WHERE connector_id = $1",
+            conn.id
+        )
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    } else {
+        Ok(vec![])
+    }
+}
+
+pub async fn get_latest_update(pool: &PgPool) -> Result<Option<crate::models::UpdateMetadata>, sqlx::Error> {
+    sqlx::query_as!(
+        crate::models::UpdateMetadata,
+        "SELECT artifact_url AS url, hmac AS hmac, sig_url AS sig_url FROM updates WHERE is_active = true ORDER BY created_at DESC LIMIT 1"
+    )
+    .fetch_optional(pool)
+    .await
 }
